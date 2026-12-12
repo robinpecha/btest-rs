@@ -46,7 +46,33 @@ fn get_cpu_times() -> (u64, u64) {
             }
         }
     }
+    #[cfg(target_os = "android")]
+    if let Some(times) = own_process_cpu_times() {
+        return times;
+    }
     (0, 0)
+}
+
+/// Android 8+ does not let apps read `/proc/stat`. Fall back to the CPU time of this process
+/// relative to the capacity of all cores, so an embedding app still shows how busy the test keeps
+/// the device. Returns `(total, idle)` ticks like the other implementations.
+#[cfg(target_os = "android")]
+fn own_process_cpu_times() -> Option<(u64, u64)> {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // After the command name in parentheses: field 3 (state) is index 0, utime (14) index 11,
+    // stime (15) index 12; both in clock ticks (USER_HZ = 100 on Android).
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    let busy = fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?;
+    static START: OnceLock<(Instant, u64)> = OnceLock::new();
+    let (start, busy_at_start) = *START.get_or_init(|| (Instant::now(), busy));
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get() as u64)
+        .unwrap_or(1);
+    let total = start.elapsed().as_millis() as u64 / 10 * cores + busy_at_start;
+    Some((total, total.saturating_sub(busy)))
 }
 
 #[cfg(target_os = "macos")]
@@ -181,7 +207,7 @@ fn compute_usage(prev: &(u64, u64), curr: &(u64, u64)) -> u8 {
     if total_diff == 0 {
         return 0;
     }
-    let busy = total_diff - idle_diff;
+    let busy = total_diff.saturating_sub(idle_diff);
     ((busy * 100) / total_diff).min(100) as u8
 }
 
