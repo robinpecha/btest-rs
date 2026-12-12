@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="quick-test"
+        android:shortcutLongLabel="@string/shortcut_quick_long"
+        android:shortcutShortLabel="@string/shortcut_quick_short">
+        <intent
+            android:action="io.github.btestrs.app.QUICK_TEST"
+            android:targetClass="io.github.btestrs.app.MainActivity"
+            android:targetPackage="io.github.btestrs.app" />
+    </shortcut>
+</shortcuts>

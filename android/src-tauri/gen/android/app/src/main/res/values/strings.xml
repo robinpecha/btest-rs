@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">"BTest"</string>
+    <string name="main_activity_title">"BTest"</string>
+    <string name="tile_label">BTest</string>
+    <string name="shortcut_quick_short">Quick test</string>
+    <string name="shortcut_quick_long">Test last profile</string>
+    <string name="widget_description">Last bandwidth test result</string>
+    <string name="widget_empty_title">BTest</string>
+    <string name="widget_empty_line">No test yet</string>
+</resources>
