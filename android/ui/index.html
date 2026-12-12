@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>BTest</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>BTest</h1>
+  <nav class="tabs" role="tablist">
+    <button data-tab="test" class="active" role="tab">Test</button>
+    <button data-tab="history" role="tab">History</button>
+    <button data-tab="server" role="tab">Server</button>
+    <button data-tab="profiles" role="tab">Profiles</button>
+  </nav>
+</header>
+
+<main>
+  <!-- ── Test ─────────────────────────────────────────────────────────────── -->
+  <section id="tab-test" class="tab active">
+    <div class="card">
+      <label class="row">
+        <span>Router</span>
+        <select id="t-profile"></select>
+      </label>
+      <div class="seg" id="t-proto">
+        <button data-v="tcp">TCP</button><button data-v="udp">UDP</button>
+      </div>
+      <div class="seg" id="t-dir">
+        <button data-v="down">↓ Download</button><button data-v="up">↑ Upload</button><button data-v="both">⇅ Both</button>
+      </div>
+      <div class="seg small" id="t-dur">
+        <button data-v="10">10 s</button><button data-v="20">20 s</button><button data-v="30">30 s</button><button data-v="60">60 s</button><button data-v="custom">Custom</button><button data-v="0">∞</button>
+      </div>
+      <label class="row hidden" id="t-dur-custom-row">
+        <span>Duration (s)</span>
+        <input id="t-dur-custom" type="number" min="1" max="86400" inputmode="numeric" value="120">
+      </label>
+      <details id="t-adv">
+        <summary>Options</summary>
+        <label class="row"><span>Report interval (s)</span>
+          <input id="t-interval" type="number" min="0.5" max="5" step="0.5" inputmode="decimal" value="1"></label>
+        <label class="row"><span>Rate limit (Mbit/s, 0 = none)</span>
+          <input id="t-rate" type="number" min="0" step="any" inputmode="decimal" value="0"></label>
+        <label class="row udp-only"><span>Packet size (bytes)</span>
+          <input id="t-psize" type="number" min="64" max="65000" inputmode="numeric" placeholder="1500"></label>
+        <label class="row tcp-only"><span>TCP connections</span>
+          <input id="t-conns" type="number" min="1" max="20" inputmode="numeric" value="1"></label>
+        <p class="hint tcp-only">More than one TCP connection is experimental with RouterOS.</p>
+        <p class="hint udp-only">UDP needs a rate limit; without one the sender floods the link.</p>
+      </details>
+      <button id="t-start" class="big primary">Start</button>
+    </div>
+
+    <div class="card live">
+      <div class="readout">
+        <div class="rx"><span class="lbl">↓ RX</span><span id="r-rx" class="num">–</span><span class="unit">Mbit/s</span></div>
+        <div class="tx"><span class="lbl">↑ TX</span><span id="r-tx" class="num">–</span><span class="unit">Mbit/s</span></div>
+      </div>
+      <div class="meta"><span id="r-state">Idle</span><span id="r-time"></span></div>
+      <canvas id="t-graph" class="graph"></canvas>
+      <div id="t-summary"></div>
+    </div>
+  </section>
+
+  <!-- ── History ──────────────────────────────────────────────────────────── -->
+  <section id="tab-history" class="tab">
+    <div id="h-list-view">
+      <div class="toolbar">
+        <button id="h-export-all">Export all (CSV)</button>
+        <button id="h-clear" class="danger">Clear</button>
+      </div>
+      <ul id="h-list" class="list"></ul>
+      <p id="h-empty" class="empty hidden">No tests yet.</p>
+    </div>
+    <div id="h-detail-view" class="hidden">
+      <div class="toolbar">
+        <button id="h-back">‹ Back</button>
+        <button id="h-share">Share CSV</button>
+        <button id="h-delete" class="danger">Delete</button>
+      </div>
+      <div class="card">
+        <h2 id="h-title"></h2>
+        <p id="h-sub" class="sub"></p>
+        <canvas id="h-graph" class="graph"></canvas>
+        <div id="h-summary"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Server ───────────────────────────────────────────────────────────── -->
+  <section id="tab-server" class="tab">
+    <div class="card">
+      <p class="hint">The phone becomes a btest server: run the bandwidth test on the router (or any btest client) against the phone.</p>
+      <label class="row"><span>Port</span><input id="s-port" type="number" min="1" max="65535" inputmode="numeric" value="2000"></label>
+      <label class="row"><span>Authentication</span>
+        <select id="s-auth">
+          <option value="none">None</option>
+          <option value="ecsrp5">EC-SRP5 (RouterOS ≥ 6.43)</option>
+          <option value="md5">MD5 (RouterOS &lt; 6.43)</option>
+        </select></label>
+      <label class="row auth-only"><span>User</span><input id="s-user" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label class="row auth-only"><span>Password</span><input id="s-pass" type="password" autocomplete="new-password"></label>
+      <button id="s-toggle" class="big primary">Start server</button>
+    </div>
+    <div class="card">
+      <div class="meta"><span id="s-state">Stopped</span><span id="s-peer"></span></div>
+      <div id="s-addrs"></div>
+      <div class="seg small" id="s-cmd-proto"><button data-v="tcp">TCP</button><button data-v="udp">UDP</button></div>
+      <div class="seg small" id="s-cmd-dir"><button data-v="both">both</button><button data-v="receive">receive</button><button data-v="transmit">transmit</button></div>
+      <p class="hint">RouterOS command (direction as seen by the router):</p>
+      <pre id="s-cmd" class="cmd"></pre>
+      <button id="s-copy">Copy command</button>
+      <div class="readout">
+        <div class="rx"><span class="lbl">↓ RX</span><span id="s-rx" class="num">–</span><span class="unit">Mbit/s</span></div>
+        <div class="tx"><span class="lbl">↑ TX</span><span id="s-tx" class="num">–</span><span class="unit">Mbit/s</span></div>
+      </div>
+      <canvas id="s-graph" class="graph"></canvas>
+      <ul id="s-log" class="log"></ul>
+      <p class="hint">Keep the app open while serving; Android may stop it in the background.</p>
+    </div>
+  </section>
+
+  <!-- ── Profiles & settings ──────────────────────────────────────────────── -->
+  <section id="tab-profiles" class="tab">
+    <ul id="p-list" class="list"></ul>
+    <div class="card">
+      <h2 id="p-form-title">New profile</h2>
+      <label class="row"><span>Name</span><input id="p-name" placeholder="optional" autocomplete="off"></label>
+      <label class="row"><span>Address</span><input id="p-host" placeholder="router IP or host name" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url"></label>
+      <label class="row"><span>Port</span><input id="p-port" type="number" min="1" max="65535" inputmode="numeric" value="2000"></label>
+      <label class="row"><span>User</span><input id="p-user" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="empty = no auth"></label>
+      <label class="row"><span>Password</span><input id="p-pass" type="password" autocomplete="new-password"></label>
+      <label class="check hidden" id="p-clear-row"><input id="p-clear" type="checkbox"> Remove stored password</label>
+      <p class="hint">Passwords are encrypted with a key kept in the Android Keystore and are never shown again.</p>
+      <div class="toolbar">
+        <button id="p-save" class="primary">Save</button>
+        <button id="p-new">New</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Settings</h2>
+      <label class="check"><input id="o-light" type="checkbox"> Light theme</label>
+      <button id="o-pin">Add “Quick test” to home screen</button>
+      <p class="hint">Quick test runs the last used profile with the last settings. It is also available as a Quick Settings tile (“BTest”), a long-press shortcut on the app icon and the BTest home-screen widget.</p>
+      <p class="hint">Built on the btest-rs library (MIT / Apache-2.0). MikroTik and RouterOS are trademarks of MikroTik.</p>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast hidden"></div>
+<script src="graph.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
