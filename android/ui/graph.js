@@ -47,7 +47,7 @@ function drawGraph(canvas, samples, opts) {
   }
   const yMax = niceMax(maxV * 1.08);
 
-  const padL = 38, padR = 8, padT = 20, padB = 20;
+  const padL = 38, padR = 14, padT = 20, padB = 20;
   const pw = w - padL - padR, ph = h - padT - padB;
   const X = t => padL + (t / span) * pw;
   const Y = v => padT + ph - (v / yMax) * ph;
