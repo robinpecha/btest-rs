@@ -1,0 +1,32 @@
+[package]
+name = "btest-android"
+version = "0.1.0"
+description = "Android app (Tauri 2) for the MikroTik Bandwidth Test, built on the btest-rs library"
+edition = "2021"
+license = "MIT AND Apache-2.0"
+publish = false
+
+# Standalone crate (not a member of the btest-rs package): building the root crate or its CI never
+# touches the app.
+[workspace]
+
+[lib]
+name = "btest_android_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+btest-rs = { path = "../.." }
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net"] }
+if-addrs = "0.13"
+
+[profile.release]
+codegen-units = 16
+lto = false
+opt-level = 3
+strip = true

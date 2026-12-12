@@ -7,6 +7,8 @@ license = "MIT AND Apache-2.0"
 repository = "https://github.com/samm-git/btest-opensource"
 keywords = ["mikrotik", "bandwidth", "btest", "network", "benchmarking"]
 categories = ["command-line-utilities", "network-programming"]
+# The Android app is a separate project (android/src-tauri has its own [workspace]).
+exclude = ["android/"]
 
 [lib]
 name = "btest_rs"

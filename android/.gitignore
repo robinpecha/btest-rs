@@ -1,0 +1,8 @@
+node_modules/
+src-tauri/target/
+# signing material never goes into git
+*.jks
+*.p12
+*.keystore
+keystore.properties
+.build/
