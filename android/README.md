@@ -109,6 +109,10 @@ then `cmd statusbar click-tile io.github.btestrs.app/.QuickTestTileService`.
   Android may stop it. Keep the app open (the screen stays on while running).
 - More than one TCP connection follows the btest multi-connection handshake; it is verified against
   btest-rs but still experimental against real RouterOS.
+- UDP sending with a rate limit tops out at roughly 15–20 Mbit/s per stream: the library paces one
+  packet per timer tick and `advance_next_send` resets the schedule when it falls more than two
+  intervals behind, which happens at every millisecond-resolution sleep. This is a library limitation
+  (the CLI behaves the same); UDP download from a router and unlimited UDP are not affected.
 - The server listens on IPv4 only. RouterOS clients always connect to port 2000.
 - The phone's CPU is the app's own process CPU time (Android 8+ blocks `/proc/stat` for apps).
 - Not published to any store; no iOS build.
