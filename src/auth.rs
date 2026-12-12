@@ -2,7 +2,7 @@ use md5::{Digest, Md5};
 use rand::RngCore;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::protocol::{self, BtestError, Result, AUTH_FAILED, AUTH_OK, AUTH_REQUIRED};
+use crate::protocol::{self, BtestError, Result, AUTH_FAILED, AUTH_REQUIRED};
 
 pub fn generate_challenge() -> [u8; 16] {
     let mut nonce = [0u8; 16];
@@ -91,14 +91,34 @@ pub async fn server_authenticate<S: AsyncReadExt + AsyncWriteExt + Unpin>(
 }
 
 /// Client-side: respond to auth challenge if required.
+#[allow(dead_code)] // unused by the `btest` binary, which compiles the modules itself
 pub async fn client_authenticate<S: AsyncReadExt + AsyncWriteExt + Unpin>(
     stream: &mut S,
     resp: [u8; 4],
     username: &str,
     password: &str,
 ) -> Result<()> {
-    if resp == AUTH_OK {
-        return Ok(());
+    client_authenticate_ok(stream, resp, username, password)
+        .await
+        .map(|_| ())
+}
+
+/// `true` for a success reply: `01 00 00 00`, or `01 HI LO 00` carrying a TCP multi-connection
+/// session token.
+pub fn is_auth_ok(resp: &[u8; 4]) -> bool {
+    resp[0] == 0x01 && resp[3] == 0x00
+}
+
+/// Like [`client_authenticate`], but returns the server's final success reply, which carries the
+/// session token (`01 HI LO 00`) when multiple TCP connections were requested.
+pub async fn client_authenticate_ok<S: AsyncReadExt + AsyncWriteExt + Unpin>(
+    stream: &mut S,
+    resp: [u8; 4],
+    username: &str,
+    password: &str,
+) -> Result<[u8; 4]> {
+    if is_auth_ok(&resp) {
+        return Ok(resp);
     }
 
     if resp == AUTH_REQUIRED {
@@ -121,9 +141,9 @@ pub async fn client_authenticate<S: AsyncReadExt + AsyncWriteExt + Unpin>(
 
         // Read auth result
         let result = protocol::recv_response(stream).await?;
-        if result == AUTH_OK {
+        if is_auth_ok(&result) {
             tracing::info!("Authentication successful");
-            Ok(())
+            Ok(result)
         } else {
             Err(BtestError::AuthFailed)
         }
