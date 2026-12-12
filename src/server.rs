@@ -22,6 +22,66 @@ struct TcpSession {
 
 type SessionMap = Arc<Mutex<HashMap<u16, TcpSession>>>;
 
+/// Events reported by [`run_server_with_hooks`], e.g. to show server activity in a GUI.
+#[derive(Debug)]
+#[allow(dead_code)] // fields are read by library users, not by the `btest` binary
+pub enum ServerEvent {
+    /// A listener is bound and accepting connections.
+    Listening { addr: SocketAddr },
+    /// A client authenticated and its test starts. `state` is the live state of this session; pass
+    /// it to [`crate::progress::spawn_reporter`] for per-interval statistics or clear
+    /// `state.running` to end the session.
+    TestStarted {
+        peer: SocketAddr,
+        udp: bool,
+        /// Direction from the server's perspective (`CMD_DIR_TX` = server sends).
+        direction: u8,
+        tcp_conn_count: u8,
+        state: Arc<BandwidthState>,
+    },
+    /// A test ended (normally or with an error).
+    TestFinished {
+        peer: SocketAddr,
+        tx_bytes: u64,
+        rx_bytes: u64,
+        lost_packets: u64,
+        intervals: u32,
+        error: Option<String>,
+    },
+    /// A connection failed before its test started (bad auth, invalid command, ...).
+    ClientError { peer: SocketAddr, error: String },
+}
+
+/// Optional integration points for [`run_server_with_hooks`].
+#[derive(Default)]
+pub struct ServerHooks {
+    /// Receives [`ServerEvent`]s.
+    pub events: Option<tokio::sync::mpsc::UnboundedSender<ServerEvent>>,
+    /// When the value becomes `true` (or the sender is dropped), the server stops accepting
+    /// connections, ends running tests and returns `Ok(())`.
+    pub shutdown: Option<tokio::sync::watch::Receiver<bool>>,
+}
+
+fn emit(events: &Option<tokio::sync::mpsc::UnboundedSender<ServerEvent>>, ev: ServerEvent) {
+    if let Some(tx) = events {
+        let _ = tx.send(ev);
+    }
+}
+
+/// Resolves once shutdown is requested; never resolves without a shutdown receiver.
+async fn shutdown_requested(rx: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+    match rx {
+        Some(rx) => {
+            while !*rx.borrow_and_update() {
+                if rx.changed().await.is_err() {
+                    return;
+                }
+            }
+        }
+        None => std::future::pending().await,
+    }
+}
+
 pub async fn run_server(
     port: u16,
     auth_user: Option<String>,
@@ -30,6 +90,30 @@ pub async fn run_server(
     listen_v4: Option<String>,
     listen_v6: Option<String>,
 ) -> Result<()> {
+    run_server_with_hooks(
+        port,
+        auth_user,
+        auth_pass,
+        use_ecsrp5,
+        listen_v4,
+        listen_v6,
+        ServerHooks::default(),
+    )
+    .await
+}
+
+/// [`run_server`] with optional event reporting and graceful shutdown (see [`ServerHooks`]).
+pub async fn run_server_with_hooks(
+    port: u16,
+    auth_user: Option<String>,
+    auth_pass: Option<String>,
+    use_ecsrp5: bool,
+    listen_v4: Option<String>,
+    listen_v6: Option<String>,
+    hooks: ServerHooks,
+) -> Result<()> {
+    let ServerHooks { events, shutdown } = hooks;
+    let mut shutdown = shutdown;
     // Pre-derive EC-SRP5 credentials if enabled
     let ecsrp5_creds = if use_ecsrp5 {
         match (auth_user.as_deref(), auth_pass.as_deref()) {
@@ -88,19 +172,33 @@ pub async fn run_server(
             "No listeners bound. Check --listen and --listen6 addresses.".into(),
         ));
     }
+    for l in v4_listener.iter().chain(v6_listener.iter()) {
+        if let Ok(addr) = l.local_addr() {
+            emit(&events, ServerEvent::Listening { addr });
+        }
+    }
 
     loop {
         // Accept from whichever listener has a connection ready
-        let (stream, peer) = match (&v4_listener, &v6_listener) {
-            (Some(v4), Some(v6)) => {
-                tokio::select! {
-                    r = v4.accept() => r?,
-                    r = v6.accept() => r?,
+        let accept = async {
+            match (&v4_listener, &v6_listener) {
+                (Some(v4), Some(v6)) => {
+                    tokio::select! {
+                        r = v4.accept() => r,
+                        r = v6.accept() => r,
+                    }
                 }
+                (Some(v4), None) => v4.accept().await,
+                (None, Some(v6)) => v6.accept().await,
+                (None, None) => unreachable!(),
             }
-            (Some(v4), None) => v4.accept().await?,
-            (None, Some(v6)) => v6.accept().await?,
-            (None, None) => unreachable!(),
+        };
+        let (stream, peer) = tokio::select! {
+            r = accept => r?,
+            _ = shutdown_requested(&mut shutdown) => {
+                tracing::info!("Server shutting down");
+                return Ok(());
+            }
         };
         tracing::info!("New connection from {}", peer);
 
@@ -109,15 +207,43 @@ pub async fn run_server(
         let udp_offset = udp_port_offset.clone();
         let sessions = sessions.clone();
         let ecsrp5 = ecsrp5_creds.clone();
+        let events = events.clone();
+        let mut shutdown = shutdown.clone();
 
         tokio::spawn(async move {
-            if let Err(e) =
-                handle_client(stream, peer, auth_user, auth_pass, udp_offset, sessions, ecsrp5).await
-            {
+            let state = BandwidthState::new();
+            let started = std::sync::atomic::AtomicBool::new(false);
+            let run = handle_client(
+                stream,
+                peer,
+                auth_user,
+                auth_pass,
+                udp_offset,
+                sessions,
+                ecsrp5,
+                state.clone(),
+                &events,
+                &started,
+            );
+            tokio::pin!(run);
+            let result = tokio::select! {
+                r = &mut run => r,
+                _ = shutdown_requested(&mut shutdown) => {
+                    // Let the test wind down (status loops see running == false), then give up.
+                    state.running.store(false, Ordering::SeqCst);
+                    tokio::time::timeout(Duration::from_secs(2), &mut run)
+                        .await
+                        .unwrap_or(Ok(()))
+                }
+            };
+            if let Err(e) = result {
                 let err_str = format!("{}", e);
                 tracing::error!("Client {} error: {}", peer, err_str);
                 if err_str.contains("uth") {
                     crate::syslog_logger::auth_failure(&peer.to_string(), "-", "-", &err_str);
+                }
+                if !started.load(Ordering::Relaxed) {
+                    emit(&events, ServerEvent::ClientError { peer, error: err_str });
                 }
             }
         });
@@ -132,6 +258,9 @@ async fn handle_client(
     udp_port_offset: Arc<std::sync::atomic::AtomicU16>,
     sessions: SessionMap,
     ecsrp5_creds: Option<Arc<crate::ecsrp5::EcSrp5Credentials>>,
+    state: Arc<BandwidthState>,
+    events: &Option<tokio::sync::mpsc::UnboundedSender<ServerEvent>>,
+    started: &std::sync::atomic::AtomicBool,
 ) -> Result<()> {
     stream.set_nodelay(true)?;
 
@@ -293,8 +422,20 @@ async fn handle_client(
     crate::syslog_logger::auth_success(&peer.to_string(), auth_user.as_deref().unwrap_or("-"), auth_type);
     crate::syslog_logger::test_start(&peer.to_string(), proto_str, dir_str, cmd.tcp_conn_count);
 
+    started.store(true, Ordering::Relaxed);
+    emit(
+        events,
+        ServerEvent::TestStarted {
+            peer,
+            udp: cmd.is_udp(),
+            direction: cmd.direction,
+            tcp_conn_count: cmd.tcp_conn_count,
+            state: state.clone(),
+        },
+    );
+
     let result = if cmd.is_udp() {
-        run_udp_test_server(&mut stream, peer, &cmd, udp_port_offset).await
+        run_udp_test_server(&mut stream, peer, &cmd, udp_port_offset, state).await
     } else if is_tcp_multi {
         let conn_count = cmd.tcp_conn_count;
 
@@ -346,15 +487,26 @@ async fn handle_client(
             all_streams.len(),
         );
 
-        run_tcp_multiconn_server(all_streams, cmd).await
+        run_tcp_multiconn_server(all_streams, cmd, state).await
     } else {
-        run_tcp_test_server(stream, cmd).await
+        run_tcp_test_server(stream, cmd, state).await
     };
 
     let (total_tx, total_rx, total_lost, intervals) = match &result {
         Ok(summary) => *summary,
         Err(_) => (0, 0, 0, 0),
     };
+    emit(
+        events,
+        ServerEvent::TestFinished {
+            peer,
+            tx_bytes: total_tx,
+            rx_bytes: total_rx,
+            lost_packets: total_lost,
+            intervals,
+            error: result.as_ref().err().map(|e| e.to_string()),
+        },
+    );
     crate::syslog_logger::test_end(
         &peer.to_string(), proto_str, dir_str,
         total_tx, total_rx, total_lost, intervals,
@@ -402,8 +554,11 @@ pub async fn run_tcp_test(
     run_tcp_test_inner(stream, cmd, state).await
 }
 
-async fn run_tcp_test_server(stream: TcpStream, cmd: Command) -> Result<(u64, u64, u64, u32)> {
-    let state = BandwidthState::new();
+async fn run_tcp_test_server(
+    stream: TcpStream,
+    cmd: Command,
+    state: Arc<BandwidthState>,
+) -> Result<(u64, u64, u64, u32)> {
     run_tcp_test_inner(stream, cmd, state).await
 }
 
@@ -462,6 +617,9 @@ async fn run_tcp_test_inner(stream: TcpStream, cmd: Command, state: Arc<Bandwidt
             if !state.running.load(Ordering::Relaxed) { break; }
             seq += 1;
             let tx = state.tx_bytes.swap(0, Ordering::Relaxed);
+            // Count TX into the totals (RX and the interval count are recorded by the TX loop
+            // together with its status message).
+            state.total_tx_bytes.fetch_add(tx, Ordering::Relaxed);
             bandwidth::print_status(seq, "TX", tx, Duration::from_secs(1), None);
         }
     } else {
@@ -488,8 +646,11 @@ pub async fn run_tcp_multiconn_test(
 }
 
 /// TCP multi-connection.
-async fn run_tcp_multiconn_server(streams: Vec<TcpStream>, cmd: Command) -> Result<(u64, u64, u64, u32)> {
-    let state = BandwidthState::new();
+async fn run_tcp_multiconn_server(
+    streams: Vec<TcpStream>,
+    cmd: Command,
+    state: Arc<BandwidthState>,
+) -> Result<(u64, u64, u64, u32)> {
     run_tcp_multiconn_inner(streams, cmd, state).await
 }
 
@@ -713,9 +874,9 @@ async fn run_udp_test_server(
     peer: SocketAddr,
     cmd: &Command,
     udp_port_offset: Arc<std::sync::atomic::AtomicU16>,
+    state: Arc<BandwidthState>,
 ) -> Result<(u64, u64, u64, u32)> {
     let offset = udp_port_offset.fetch_add(1, Ordering::SeqCst);
-    let state = BandwidthState::new();
     run_udp_test_inner(stream, peer, cmd, state, BTEST_UDP_PORT_START + offset).await
 }
 
